@@ -256,7 +256,64 @@ def kokoro_ready():
     return python.exists() and (HOME / "models/kokoro-v1.0.onnx").exists() and (HOME / "models/voices-v1.0.bin").exists()
 
 
+KOKORO_SOCK = Path.home() / ".cache/fast-explainer/kokoro.sock"
+
+
+def _kokoro_rpc(jobs, timeout=120.0):
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(str(KOKORO_SOCK))
+        sock.sendall(json.dumps(jobs).encode("utf-8") + b"\n")
+        chunks = []
+        while True:
+            data = sock.recv(65536)
+            if not data:
+                break
+            chunks.append(data)
+            if b"\n" in data:
+                break
+        resp = json.loads(b"".join(chunks).split(b"\n", 1)[0].decode("utf-8"))
+        if not resp.get("ok"):
+            fail(f"kokoro daemon error: {resp.get('error')}")
+        return True
+    finally:
+        sock.close()
+
+
+def _start_kokoro_daemon():
+    KOKORO_SOCK.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.Popen(
+        [str(HOME / ".venv/bin/python"), str(HOME / "kokoro_tts.py"), "--serve", str(KOKORO_SOCK)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    deadline = time.time() + 30.0
+    while time.time() < deadline:
+        if KOKORO_SOCK.exists():
+            return True
+        time.sleep(0.05)
+    return False
+
+
 def kokoro_batch(jobs):
+    if not jobs:
+        return
+    if os.environ.get("FAST_EXPL_NO_DAEMON") != "1":
+        try:
+            if KOKORO_SOCK.exists():
+                _kokoro_rpc(jobs)
+                return
+        except (ConnectionError, OSError):
+            KOKORO_SOCK.unlink(missing_ok=True)
+        if _start_kokoro_daemon():
+            try:
+                _kokoro_rpc(jobs)
+                return
+            except (ConnectionError, OSError):
+                KOKORO_SOCK.unlink(missing_ok=True)
     run([HOME / ".venv/bin/python", HOME / "kokoro_tts.py"], stdin=json.dumps(jobs))
 
 
@@ -293,7 +350,7 @@ def lock_to_voice(deck, work):
         with ThreadPoolExecutor(max_workers=4) as pool:
             if voice["engine"] == "kokoro":
                 jobs = [{"text": card["voice"], "out": str(raw), "voice": voice["name"]} for card, raw in todo]
-                list(pool.map(kokoro_batch, [jobs[k::2] for k in range(2) if jobs[k::2]]))
+                kokoro_batch(jobs)
             else:
                 list(pool.map(lambda item: run(["say", "-v", voice["name"], "-r", voice["rate"], "-o", item[1], item[0]["voice"]]), todo))
             list(pool.map(tighten, [(raw, card["voice_wav"], voice["tempo"]) for card, raw in todo]))
@@ -1212,26 +1269,49 @@ def midi(note):
 
 def score(timeline, total_frames, path):
     """Percussive bed: a hit on every cut, and one sound for every motion cue inside a card."""
+    import array
     rng = random.Random(24)
     total = total_frames / FPS
     count = int(total * SR)
-    left, right = [0.0] * count, [0.0] * count
+    left = array.array("d", [0.0]) * count
+    right = array.array("d", [0.0]) * count
+    tone_cache = {}
 
     def put(sound, at, gain=1.0, pan=0.0):
         start = int(round(at * SR))
+        limit = min(len(sound), max(0, count - start))
+        if limit <= 0:
+            return
         gl, gr = gain * math.sqrt(0.5 * (1 - pan)), gain * math.sqrt(0.5 * (1 + pan))
-        for i, value in enumerate(sound[: max(0, count - start)]):
-            left[start + i] += value * gl
-            right[start + i] += value * gr
+        for i in range(limit):
+            s = sound[i]
+            idx = start + i
+            left[idx] += s * gl
+            right[idx] += s * gr
 
     def pluck(note, seconds=0.16, decay=22):
-        return tone(midi(note), seconds, decay, ((1, 1.0), (2, 0.35), (3, 0.12)))
+        key = ("p", note, round(seconds, 3), decay)
+        buf = tone_cache.get(key)
+        if buf is None:
+            buf = tone(midi(note), seconds, decay, ((1, 1.0), (2, 0.35), (3, 0.12)))
+            tone_cache[key] = buf
+        return buf
 
     def tick(note):
-        return tone(midi(note), 0.05, 75, ((1, 1.0), (2.4, 0.4)), attack=0.0006)
+        key = ("t", note)
+        buf = tone_cache.get(key)
+        if buf is None:
+            buf = tone(midi(note), 0.05, 75, ((1, 1.0), (2.4, 0.4)), attack=0.0006)
+            tone_cache[key] = buf
+        return buf
 
     def bass(note, seconds=0.17):
-        return tone(midi(note), seconds, 9, ((1, 1.0), (2, 0.3)), attack=0.004)
+        key = ("b", note, round(seconds, 3))
+        buf = tone_cache.get(key)
+        if buf is None:
+            buf = tone(midi(note), seconds, 9, ((1, 1.0), (2, 0.3)), attack=0.004)
+            tone_cache[key] = buf
+        return buf
 
     thump, boom = kick(), kick(0.42, 2.4)
     hat, ghost, clap = noise(0.03, 150, rng), noise(0.018, 260, rng), noise(0.09, 46, rng, dark=0.55)
@@ -1295,15 +1375,34 @@ def score(timeline, total_frames, path):
                 put(boom, when, 0.75)
 
     fade = int(0.12 * SR)
-    frames = bytearray()
+    tail = count - fade
+    # 2048-bin tanh LUT matches math.tanh(1.15 * x) to <0.001 while avoiding ~2M libm calls.
+    lut_n = 2048
+    lut_max = 4.0
+    lut_scale = lut_n / (2.0 * lut_max)
+    tanh_lut = [math.tanh(1.15 * ((k / lut_scale) - lut_max)) * 27852.0 for k in range(lut_n + 1)]
+    samples = array.array("h", [0]) * (count * 2)
+    lut_hi = lut_n
     for i in range(count):
-        gain = 0.85 * min(1.0, (count - i) / fade)
-        frames += struct.pack("<hh", int(math.tanh(left[i] * 1.15) * gain * 32767), int(math.tanh(right[i] * 1.15) * gain * 32767))
+        lv, rv = left[i], right[i]
+        lk = int((lv + lut_max) * lut_scale)
+        rk = int((rv + lut_max) * lut_scale)
+        sl = tanh_lut[0 if lk < 0 else lut_hi if lk > lut_hi else lk]
+        sr = tanh_lut[0 if rk < 0 else lut_hi if rk > lut_hi else rk]
+        if i >= tail:
+            f = (count - i) / fade
+            sl *= f
+            sr *= f
+        j = i * 2
+        samples[j] = int(sl)
+        samples[j + 1] = int(sr)
+    if sys.byteorder != "little":
+        samples.byteswap()
     with wave.open(str(path), "wb") as out:
         out.setnchannels(2)
         out.setsampwidth(2)
         out.setframerate(SR)
-        out.writeframes(bytes(frames))
+        out.writeframes(samples.tobytes())
 
 
 def voice_track(timeline, total_frames, out):
@@ -1328,14 +1427,23 @@ def loudness(path):
 
 
 def normalize(source, out, target):
-    gain = 0.0
-    for _ in range(5):
-        run(["ffmpeg", "-v", "error", "-y", "-i", source, "-af",
-             f"volume={gain:.2f}dB,alimiter=limit=0.84:level=false:attack=2:release=40", "-ar", SR, out])
-        integrated, _ = loudness(out)
-        if abs(integrated - target) < 0.05:
+    """Measure source LUFS once, apply exact gain + limiter, verify inline, and trim only if needed."""
+    integrated, _ = loudness(source)
+    gain = target - integrated
+    for _ in range(3):
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-nostats", "-y", "-i", str(source), "-filter_complex",
+             f"[0:a]volume={gain:.2f}dB,alimiter=limit=0.84:level=false:attack=2:release=40,asplit[w][m];[m]ebur128=peak=true[n]",
+             "-map", "[w]", "-ar", str(SR), str(out), "-map", "[n]", "-f", "null", "-"],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            fail(f"normalize failed:\n{result.stderr[-1500:]}")
+        summary = result.stderr.split("Summary:")[-1]
+        measured = float(re.search(r"I:\s+(-?[\d.]+) LUFS", summary).group(1))
+        if abs(measured - target) < 0.05:
             break
-        gain += target - integrated
+        gain += target - measured
 
 
 
