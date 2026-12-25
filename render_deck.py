@@ -4,6 +4,7 @@
 Needs Python 3, ffmpeg and Google Chrome. Speech uses Kokoro from ./.venv, or macOS say as a fallback.
 """
 import argparse
+import atexit
 import base64
 import hashlib
 import html
@@ -14,6 +15,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -251,9 +253,71 @@ def validate(deck, timed=True):
         fail("deck failed validation:\n  " + "\n  ".join(problems))
 
 
+def models_dir():
+    env_dir = os.environ.get("FAST_EXPLAINER_MODELS_DIR")
+    if env_dir:
+        return Path(env_dir)
+    local = HOME / "models"
+    if (local / "kokoro-v1.0.onnx").exists():
+        return local
+    try:
+        common = subprocess.check_output(
+            ["git", "-C", str(HOME), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+        shared = Path(common).parent / "models"
+        if (shared / "kokoro-v1.0.onnx").exists():
+            return shared
+    except Exception:
+        pass
+    return local
+
+
 def kokoro_ready():
     python = HOME / ".venv/bin/python"
-    return python.exists() and (HOME / "models/kokoro-v1.0.onnx").exists() and (HOME / "models/voices-v1.0.bin").exists()
+    if not python.exists():
+        python = Path(sys.executable)
+    models = models_dir()
+    return python.exists() and (models / "kokoro-v1.0.onnx").exists() and (models / "voices-v1.0.bin").exists()
+
+
+def render_workers(card_count):
+    cpu = os.cpu_count() or 4
+    override = os.environ.get("FAST_EXPLAINER_WORKERS")
+    cap = int(override) if override else max(2, min(4, cpu // 2))
+    return max(1, min(cap, card_count))
+
+
+def ffmpeg_threads(workers):
+    override = os.environ.get("FAST_EXPLAINER_FFMPEG_THREADS")
+    if override:
+        return max(1, int(override))
+    cpu = os.cpu_count() or 4
+    return max(1, min(4, cpu // max(1, workers)))
+
+
+_ACTIVE_BROWSERS = set()
+
+
+def _cleanup_browsers():
+    for browser in list(_ACTIVE_BROWSERS):
+        try:
+            browser.close()
+        except Exception:
+            pass
+
+
+atexit.register(_cleanup_browsers)
+
+
+def _handle_terminate(signum, _frame):
+    _cleanup_browsers()
+    raise SystemExit(128 + signum)
+
+
+for _sig in (signal.SIGTERM, signal.SIGINT):
+    if signal.getsignal(_sig) == signal.SIG_DFL or _sig == signal.SIGTERM:
+        signal.signal(_sig, _handle_terminate)
 
 
 KOKORO_SOCK = Path.home() / ".cache/fast-explainer/kokoro.sock"
@@ -281,10 +345,15 @@ def _kokoro_rpc(jobs, timeout=120.0):
         sock.close()
 
 
+def _kokoro_python():
+    python = HOME / ".venv/bin/python"
+    return python if python.exists() else Path(sys.executable)
+
+
 def _start_kokoro_daemon():
     KOKORO_SOCK.parent.mkdir(parents=True, exist_ok=True)
     subprocess.Popen(
-        [str(HOME / ".venv/bin/python"), str(HOME / "kokoro_tts.py"), "--serve", str(KOKORO_SOCK)],
+        [str(_kokoro_python()), str(HOME / "kokoro_tts.py"), "--serve", str(KOKORO_SOCK)],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -314,13 +383,13 @@ def kokoro_batch(jobs):
                 return
             except (ConnectionError, OSError):
                 KOKORO_SOCK.unlink(missing_ok=True)
-    run([HOME / ".venv/bin/python", HOME / "kokoro_tts.py"], stdin=json.dumps(jobs))
+    run([_kokoro_python(), HOME / "kokoro_tts.py"], stdin=json.dumps(jobs))
 
 
 def tighten(job):
     """Strip every silence over 60 ms, then speed up with pitch kept."""
     raw, out, tempo = job
-    run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-af",
+    run(["ffmpeg", "-v", "error", "-y", "-threads", "1", "-i", raw, "-af",
          "silenceremove=start_periods=1:start_threshold=-45dB:stop_periods=-1:stop_duration=0.06:stop_threshold=-45dB,"
          f"atempo={tempo},afade=t=in:d=0.004", "-ar", SR, "-ac", "1", out])
 
@@ -347,8 +416,9 @@ def lock_to_voice(deck, work):
     voice["cached"] = len(voiced) - len(todo)
     if todo:
         work.mkdir(parents=True, exist_ok=True)
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=min(4, max(1, len(todo)))) as pool:
             if voice["engine"] == "kokoro":
+                # Single Kokoro session avoids loading two 325 MB ONNX models and ORT thread thrashing.
                 jobs = [{"text": card["voice"], "out": str(raw), "voice": voice["name"]} for card, raw in todo]
                 kokoro_batch(jobs)
             else:
@@ -885,6 +955,7 @@ class Browser:
         self.session = self.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
         self.call("Emulation.setDefaultBackgroundColorOverride", {"color": {"r": 0, "g": 0, "b": 0, "a": 0}})
         self.resize(W, H, 1)
+        _ACTIVE_BROWSERS.add(self)
 
     def read(self, count):
         while len(self.buffer) < count:
@@ -960,9 +1031,18 @@ class Browser:
         Path(out).write_bytes(base64.b64decode(data))
 
     def close(self):
-        self.sock.close()
-        self.process.terminate()
-        self.process.wait()
+        _ACTIVE_BROWSERS.discard(self)
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
         shutil.rmtree(self.profile, ignore_errors=True)
 
 
@@ -1120,8 +1200,9 @@ class Renderer:
                     fx, fy = lens["from"][0] * W, lens["from"][1] * tall
                     ax, ay = lens["at"][0] * W, lens["at"][1] * tall
                     mask = self.work / f"mask{size}.png"
-                    run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=black:s={size}x{size},format=gray,"
-                         f"geq=lum='255*lt(hypot(X-{size / 2},Y-{size / 2}),{size / 2})'", "-frames:v", "1", mask])
+                    if not mask.exists():
+                        run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=black:s={size}x{size},format=gray,"
+                             f"geq=lum='255*lt(hypot(X-{size / 2},Y-{size / 2}),{size / 2})'", "-frames:v", "1", mask])
                     inputs += ["-loop", "1", "-framerate", FPS, "-i", mask]
                     sx = round(min(W - source, max(0, fx - source / 2)))
                     sy = round(min(tall - source, max(0, fy - source / 2)))
@@ -1140,8 +1221,9 @@ class Renderer:
                 media = "[m10]"
             graph.append(f"{media}[ui]overlay=0:0:format=yuv420[v]")
         graph.append("[v]format=yuv420p,setsar=1,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709[out]")
-        run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(graph), "-map", "[out]",
-             "-frames:v", frames, *self.enc, out])
+        threads = ffmpeg_threads(self.workers)
+        run(["ffmpeg", "-v", "error", "-y", "-threads", threads, *inputs, "-filter_complex", ";".join(graph), "-map", "[out]",
+             "-frames:v", frames, *self.enc, "-threads", threads, out])
         if e["media"] and e["feeds_wipe"]:
             e["last"] = self.work / f"seg{e['index']:02d}_last.png"
             run(["ffmpeg", "-v", "error", "-y", "-sseof", "-0.05", "-i", out, "-update", "1", e["last"]])
@@ -1149,9 +1231,9 @@ class Renderer:
 
     def draw(self):
         """Start drawing card frames in the background; they do not depend on speech timing."""
-        workers = min(6, len(self.timeline))
-        self.pool = ThreadPoolExecutor(max_workers=workers)
-        self.drawing = [self.pool.submit(self.capture, self.timeline[k::workers]) for k in range(workers)]
+        self.workers = render_workers(len(self.timeline))
+        self.pool = ThreadPoolExecutor(max_workers=self.workers)
+        self.drawing = [self.pool.submit(self.capture, self.timeline[k::self.workers]) for k in range(self.workers)]
 
     def picture(self):
         with self.pool as pool:
