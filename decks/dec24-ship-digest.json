@@ -1,0 +1,223 @@
+{
+ "aspect": "1:1",
+ "lufs": -14.0,
+ "voice": {
+  "name": "af_heart",
+  "tempo": 1.65
+ },
+ "cards": [
+  {
+   "type": "hook",
+   "kicker": "Dec 24 digest",
+   "text": "Five launches. *One day.*",
+   "voice": "Five launches shipped today."
+  },
+  {
+   "type": "proof",
+   "badge": "Live",
+   "headline": "claytonkim.com, *60fps shaders*",
+   "media": "../../exports/claytonkim_unified_live_proof.png",
+   "crop": [
+    0,
+    60,
+    1920
+   ],
+   "pan_to": [
+    0,
+    130
+   ],
+   "voice": "claytonkim.com is live with sixty F P S shaders.",
+   "enter": "wipe"
+  },
+  {
+   "type": "split",
+   "winner": "b",
+   "layout": "cols",
+   "a": {
+    "media": "../../exports/portfolio_studio_polish.png",
+    "crop": [
+     80,
+     273,
+     880
+    ],
+    "pan_to": [
+     80,
+     600
+    ],
+    "label": "Before"
+   },
+   "b": {
+    "media": "../../exports/portfolio_studio_polish.png",
+    "crop": [
+     999,
+     273,
+     880
+    ],
+    "pan_to": [
+     999,
+     600
+    ],
+    "label": "After"
+   },
+   "voice": "The home page, before and after the design polish."
+  },
+  {
+   "type": "proof",
+   "badge": "Zero JS",
+   "headline": "Infinite 3D *font game*",
+   "media": "../../exports/typeman/typeman-infinite-1920x1080.mp4",
+   "start": 16.9,
+   "box": {
+    "rect": [
+     0.01,
+     0.917,
+     0.333,
+     0.074
+    ],
+    "label": "Typed text"
+   },
+   "voice": "TypeMan: an infinite 3D game, zero JavaScript.",
+   "enter": "wipe"
+  },
+  {
+   "type": "flow",
+   "title": "TypeMan: 61.5 KB",
+   "nodes": [
+    "Keys",
+    "Font",
+    "3D world"
+   ],
+   "voice": "Keystrokes drive a sixty one kilobyte font."
+  },
+  {
+   "type": "proof",
+   "badge": "94.2% WebGPU",
+   "headline": "Fonts trained *in-browser*",
+   "media": "../../exports/geist-foundry/neural-foundry-launch-1920x1080.mp4",
+   "start": 18.0,
+   "voice": "Neural Foundry trains custom fonts right in your browser.",
+   "enter": "wipe"
+  },
+  {
+   "type": "rank",
+   "title": "Shipped size, KB",
+   "winner": "min",
+   "bars": [
+    {
+     "label": "Foundry font",
+     "value": 109.8
+    },
+    {
+     "label": "TypeMan",
+     "value": 61.5
+    },
+    {
+     "label": "CodeShape",
+     "value": 24.7
+    },
+    {
+     "label": "BitNet POC",
+     "value": 11
+    }
+   ],
+   "voice": "BitNet proof of concept: eleven kilobytes."
+  },
+  {
+   "type": "proof",
+   "badge": "Context v2",
+   "headline": "A/B loupe, *keyboard inbox*",
+   "media": "../../context/tmp-canvas-proof/living-canvas/context-v2-living-canvas-proof-1920x1080.mp4",
+   "start": 11.6,
+   "speed": 1.25,
+   "crop": "1920:1000:0:0",
+   "gravity": 0.85,
+   "voice": "Context v2 adds an A B loupe and a keyboard inbox.",
+   "enter": "wipe"
+  },
+  {
+   "type": "delta",
+   "before": "29.3",
+   "after": "25.5",
+   "unit": "KB",
+   "sub": "CSS, gzipped",
+   "chip": "-3.8 KB",
+   "voice": "C S S bundle down three point eight kilobytes."
+  },
+  {
+   "type": "callout",
+   "stat": "46",
+   "text": "labs in *one forecast*",
+   "source": "Clarity v4",
+   "voice": "Clarity v4 forecasts forty six labs.",
+   "enter": "wipe"
+  },
+  {
+   "type": "proof",
+   "badge": "Clarity v4",
+   "headline": "Error falls *0.880 to 0.667*",
+   "media": "../../biomarker-world-model/out/clarity_v4_organ_factor_ou_proof.png",
+   "crop": [
+    80,
+    240,
+    1120
+   ],
+   "loupe": {
+    "from": [
+     0.868,
+     0.315
+    ],
+    "at": [
+     0.66,
+     0.72
+    ],
+    "size": 0.4,
+    "zoom": 1.7
+   },
+   "voice": "Forecast error falls from point eight eight to point six seven."
+  },
+  {
+   "type": "flag",
+   "label": "Caveat",
+   "text": "v4 only *ties copy-forward.*",
+   "voice": "Caveat: it only ties copy forward."
+  },
+  {
+   "type": "delta",
+   "before": "6.3",
+   "after": "147.5",
+   "unit": "GiB",
+   "sub": "Free on Dummy",
+   "chip": "+141 GiB",
+   "voice": "Dummy freed one hundred forty one gigabytes.",
+   "enter": "wipe"
+  },
+  {
+   "type": "stamp",
+   "title": "Shipped Dec 24",
+   "items": [
+    {
+     "text": "claytonkim.com",
+     "state": "LIVE"
+    },
+    {
+     "text": "TypeMan Infinite",
+     "state": "LIVE"
+    },
+    {
+     "text": "Neural Foundry v2",
+     "state": "LIVE"
+    },
+    {
+     "text": "Context v2",
+     "state": "DONE"
+    },
+    {
+     "text": "Clarity v4",
+     "state": "DONE"
+    }
+   ],
+   "voice": "All five shipped. Three live, two done.",
+   "enter": "wipe"
+  }
+ ]
+}

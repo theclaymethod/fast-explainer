@@ -1,0 +1,10 @@
+#!/bin/sh
+REPO="$HOME/dev/explainer-cards"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+if [ -f "$SCRIPT_DIR/render_deck.py" ]; then
+  REPO="$SCRIPT_DIR"
+fi
+if [ -x "$REPO/.venv/bin/python" ]; then
+  exec "$REPO/.venv/bin/python" "$REPO/render_deck.py" "$@"
+fi
+exec python3 "$REPO/render_deck.py" "$@"

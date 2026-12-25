@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.py[cod]
+.cache/
+models/
+*.wav
+*.aiff
+*.mp4
+*.mov
+.DS_Store
+tmp/
+out*.png
+card_suite_specimen.png
